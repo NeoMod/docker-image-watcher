@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -29,7 +30,7 @@ func getRemoteDigest(image string) (string, error) {
 		return "", err
 	}
 	if code == 200 {
-		return resolveManifest(digest, body, headers, registry, repo, "")
+		return resolveManifest(digest, body)
 	}
 	if code != 401 {
 		return "", fmt.Errorf("registry returned %d", code)
@@ -48,11 +49,21 @@ func getRemoteDigest(image string) (string, error) {
 	if code != 200 {
 		return "", fmt.Errorf("registry returned %d after auth", code)
 	}
-	return resolveManifest(digest, body, headers, registry, repo, token)
+	return resolveManifest(digest, body)
 }
 
-func resolveManifest(digest string, body []byte, headers http.Header, registry, repo, token string) (string, error) {
-	return digest, nil
+// resolveManifest returns the manifest digest. Registries normally send it in
+// the Docker-Content-Digest header; when they don't, the digest is the sha256
+// of the manifest bytes exactly as served (OCI distribution spec), which is the
+// same value Docker records in RepoDigests on pull.
+func resolveManifest(digest string, body []byte) (string, error) {
+	if digest != "" {
+		return digest, nil
+	}
+	if len(body) == 0 {
+		return "", fmt.Errorf("registry returned no digest header and an empty manifest")
+	}
+	return fmt.Sprintf("sha256:%x", sha256.Sum256(body)), nil
 }
 
 func fetchManifest(manifestURL, token, registry string) (digest string, body []byte, code int, headers http.Header, err error) {
