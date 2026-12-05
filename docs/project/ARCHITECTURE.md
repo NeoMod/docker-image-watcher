@@ -57,7 +57,7 @@ Runtime dependencies:
 - Lists running containers
 - Reads local image digests from Docker image metadata
 - Streams pull progress and aggregates layer totals
-- Recreates containers by inspect -> stop -> remove -> create -> start
+- Recreates containers by inspect -> rename old -> stop -> create -> start -> remove old; if create or start fails, the new container is removed and the old one is renamed back and restarted
 - Honors `DOCKER_SOCK` environment variable at process startup
 
 ### `registry.go`
@@ -97,10 +97,12 @@ main.go:updateContainer()
 -> docker.go:pullImageStream()
 -> docker.go:recreateContainer()
    -> docker.go:inspectContainer()
+   -> Docker rename (old -> <name>-image-watch-old)
    -> Docker stop
-   -> Docker remove
    -> Docker create
    -> Docker start
+   -> Docker remove (old)
+   (on create/start failure: remove new, rename old back, start old)
 -> main.go:checkAll()
 ```
 
