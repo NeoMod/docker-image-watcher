@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -438,54 +439,78 @@ func recreateContainer(id, image string) error {
 		return fmt.Errorf("marshal create body: %w", err)
 	}
 
-	resp, err := dockerAPI("POST", "/containers/"+id+"/stop?t=10", nil)
-	if resp != nil {
-		resp.Body.Close()
-	}
-	if err != nil {
-		return fmt.Errorf("stop container %s: %w", id, err)
-	}
-	time.Sleep(1 * time.Second)
+	// The old container is kept (renamed) until the new one has started, so a
+	// failed create or start can be rolled back instead of losing the container.
+	// Rename happens before stop: Docker allows renaming a running container, and
+	// containers started with --rm would already be gone after stop.
+	name := strings.TrimPrefix(inspect.Name, "/")
+	backupName := name + "-image-watch-old"
 
-	resp, err = dockerAPI("DELETE", "/containers/"+id+"?force=true", nil)
-	if resp != nil {
-		resp.Body.Close()
+	if _, err := dockerCall("POST", "/containers/"+id+"/rename?name="+url.QueryEscape(backupName), nil); err != nil {
+		return fmt.Errorf("rename old container %s: %w", id, err)
 	}
-	if err != nil {
-		return fmt.Errorf("remove container %s: %w", id, err)
+	if _, err := dockerCall("POST", "/containers/"+id+"/stop?t=10", nil); err != nil {
+		return errors.Join(fmt.Errorf("stop container %s: %w", id, err), renameContainer(id, name))
 	}
-	time.Sleep(500 * time.Millisecond)
-	// create
-	resp, err = dockerAPI("POST", "/containers/create?name="+strings.TrimPrefix(inspect.Name, "/"), bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("create: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		b, err := io.ReadAll(resp.Body)
-		if err != nil {
-			return fmt.Errorf("read create error body: %w", err)
+	restore := func(cause error) error {
+		if err := renameContainer(id, name); err != nil {
+			return errors.Join(cause, err)
 		}
-		return fmt.Errorf("create failed: %s %s", resp.Status, string(b))
+		if _, err := dockerCall("POST", "/containers/"+id+"/start", nil); err != nil {
+			return errors.Join(cause, fmt.Errorf("rollback: start old container %s: %w", id, err))
+		}
+		return cause
+	}
+
+	respBody, err := dockerCall("POST", "/containers/create?name="+url.QueryEscape(name), bytes.NewReader(body))
+	if err != nil {
+		return restore(fmt.Errorf("create: %w", err))
 	}
 	var created struct {
 		ID string `json:"Id"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&created); err != nil {
-		return fmt.Errorf("decode create response: %w", err)
+	if err := json.Unmarshal(respBody, &created); err != nil || created.ID == "" {
+		return restore(fmt.Errorf("decode create response: %v", err))
 	}
-	// start
-	resp, err = dockerAPI("POST", "/containers/"+created.ID+"/start", nil)
-	if resp != nil {
-		resp.Body.Close()
+	if _, err := dockerCall("POST", "/containers/"+created.ID+"/start", nil); err != nil {
+		startErr := fmt.Errorf("start container %s: %w", created.ID, err)
+		if _, rmErr := dockerCall("DELETE", "/containers/"+created.ID+"?force=true", nil); rmErr != nil {
+			return errors.Join(startErr, fmt.Errorf("remove new container %s: %w", created.ID, rmErr))
+		}
+		return restore(startErr)
 	}
-	if err != nil {
-		return fmt.Errorf("start container %s: %w", created.ID, err)
-	}
-	if resp != nil && resp.StatusCode >= 400 {
-		return fmt.Errorf("start container %s: daemon returned %s", created.ID, resp.Status)
+
+	if _, err := dockerCall("DELETE", "/containers/"+id+"?force=true", nil); err != nil {
+		log.Printf("recreate %s: new container started, but removing old container %s failed: %v", name, backupName, err)
 	}
 	return nil
+}
+
+// renameContainer gives the original container its name back during rollback.
+func renameContainer(id, name string) error {
+	if _, err := dockerCall("POST", "/containers/"+id+"/rename?name="+url.QueryEscape(name), nil); err != nil {
+		return fmt.Errorf("rollback: rename %s back to %s: %w", id, name, err)
+	}
+	return nil
+}
+
+// dockerCall performs a Docker API request, reads the whole response, and
+// turns HTTP error statuses into errors that include the daemon's message.
+// 304 (e.g. "container already stopped") is not an error.
+func dockerCall(method, path string, body io.Reader) ([]byte, error) {
+	resp, err := dockerAPI(method, path, body)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 400 {
+		return nil, fmt.Errorf("daemon returned %s: %s", resp.Status, strings.TrimSpace(string(b)))
+	}
+	return b, nil
 }
 
 func pruneUnusedImages() {

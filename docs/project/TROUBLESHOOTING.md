@@ -8,7 +8,8 @@
 | Update button disabled | Container is already `uptodate` or status is `unknown` | Only `outdated` containers can be updated from UI |
 | Auto-update not triggering | Cooldown active, container not outdated, or toggle not persisted | Wait 5 minutes, confirm status is `outdated`, verify `/data` persistence |
 | Progress bar stuck at `0%` | Large image still downloading or daemon not yet reporting layer totals | Wait longer and inspect Docker daemon activity |
-| Container not recreated after pull | Create/start failed due to port conflict, bad config, or incompatible new image | Check application logs and Docker daemon errors |
+| Container not recreated after pull | Create/start failed due to port conflict, bad config, or incompatible new image | The original container is renamed back and restarted automatically; the error shown on the container includes the daemon message. Check application logs and Docker daemon errors |
+| Container named `<name>-image-watch-old` left behind | Update succeeded but removing the old container failed, or rollback failed | Check Image Watch logs; once the new container is healthy, remove the `-image-watch-old` container manually |
 
 ## Quick Checks
 
