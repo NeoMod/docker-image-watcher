@@ -65,7 +65,7 @@ Runtime dependencies:
 - Parses image references into registry/repository/tag
 - Fetches remote image manifests
 - Handles bearer-token auth challenge flow
-- Returns `Docker-Content-Digest` for comparison with local digest
+- Returns `Docker-Content-Digest` for comparison with local digest; if a registry omits the header, the digest is computed as the sha256 of the manifest body
 
 ### `web/index.html`
 
