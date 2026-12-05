@@ -27,6 +27,12 @@ By default service listens on all interfaces inside container. If only local hos
 
 For multi-user environments, prefer reverse proxy with authentication in front of Image Watch.
 
+## Login and Cross-Site Requests
+
+Login is disabled unless both `AUTH_USER` and `AUTH_PASS` are set. With login disabled, anyone who can reach the port can update containers and prune images. Image Watch logs a warning at startup and shows a dismissible banner in the UI in that case.
+
+All requests pass through Go's `http.CrossOriginProtection`: state-changing requests (POST etc.) that a browser marks as cross-site (`Sec-Fetch-Site`, or an `Origin` that doesn't match `Host`) are rejected with `403`. This stops another web page from triggering updates or prune through a visitor's browser, with or without login. Requests from the Image Watch UI itself and from non-browser clients (curl, scripts) are not affected, and reverse proxies work as long as the browser sees the UI and API on the same origin.
+
 ## Hardening Ideas
 
 Where compatible with deployment model:

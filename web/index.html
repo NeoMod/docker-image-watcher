@@ -62,6 +62,13 @@ td { font-size: .875rem; font-family: "SFMono-Regular",Consolas,"Liberation Mono
 </head>
 <body>
 <h1>🐳 <span id="appTitle">Docker Image Watcher</span> <small id="status"></small> <span style="margin-left:auto;display:flex;align-items:center;gap:8px"><button id="pruneBtn" class="btn btn-group" onclick="doPrune()" title="Prune unused images"></button><button id="updateAllBtn" class="btn btn-group" onclick="doGlobalUpdate()" hidden></button><a href="#" id="langSwitch" style="color:#64748b;text-decoration:none;font-size:.75rem" onclick="switchLang();return false">IT</a><a href="#" id="logoutLink" style="color:#ef4444;text-decoration:none;font-size:.75rem" onclick="doLogout();return false">Logout</a><label style="font-size:.8rem;font-weight:400;display:flex;align-items:center;gap:6px;cursor:pointer"><span id="hideLabel">Hide up to date</span> <div class="toggle on" id="hideToggle"></div></label></span></h1>
+<div class="warning-banner" id="authOffBanner" style="display:none">
+  <div>
+    <strong id="authOffTitle"></strong>
+    <p id="authOffBody"></p>
+  </div>
+  <button type="button" class="btn btn-dismiss" id="authOffDismiss" onclick="dismissAuthOff()">Dismiss</button>
+</div>
 <div class="warning-banner" id="rateLimitBanner" hidden>
   <div>
     <strong id="rateLimitTitle"></strong>
@@ -124,6 +131,8 @@ const i18n = {
     noProgress: 'no progress',
     logout: 'Logout',
     dismiss: 'Dismiss',
+    authOffTitle: 'Login is disabled',
+    authOffBody: 'Anyone who can reach this page can update containers and prune images. Set AUTH_USER and AUTH_PASS, or only expose the port to trusted networks.',
     rateLimitTitle: 'Docker pull rate limit detected',
     rateLimitBody: 'Anonymous registry pulls are being throttled. Configure DOCKER_REGISTRY_AUTH with Docker Hub shorthand or JSON per-registry credentials, then wait for next successful check or pull.',
   },
@@ -162,6 +171,8 @@ const i18n = {
     noProgress: 'nessun progresso',
     logout: 'Esci',
     dismiss: 'Chiudi',
+    authOffTitle: 'Login disattivato',
+    authOffBody: 'Chiunque raggiunga questa pagina può aggiornare i container ed eliminare le immagini. Imposta AUTH_USER e AUTH_PASS, oppure esponi la porta solo su reti fidate.',
     rateLimitTitle: 'Limite di pull Docker rilevato',
     rateLimitBody: 'I pull anonimi dal registry sono limitati. Configura DOCKER_REGISTRY_AUTH con formato Docker Hub o JSON per-registry, poi attendi il prossimo controllo o pull riuscito.',
   }
@@ -188,7 +199,16 @@ function applyL10N() {
   document.getElementById('rateLimitTitle').textContent = t.rateLimitTitle;
   document.getElementById('rateLimitBody').textContent = t.rateLimitBody;
   document.getElementById('rateLimitDismiss').textContent = t.dismiss;
+  document.getElementById('authOffTitle').textContent = t.authOffTitle;
+  document.getElementById('authOffBody').textContent = t.authOffBody;
+  document.getElementById('authOffDismiss').textContent = t.dismiss;
   renderRateLimit();
+}
+
+// Dismissal is remembered per browser; the banner returns if storage is cleared.
+function dismissAuthOff() {
+  try { localStorage.setItem('authOffDismissed', '1'); } catch(_) {}
+  document.getElementById('authOffBanner').style.display = 'none';
 }
 
 function renderRateLimit() {
@@ -461,7 +481,12 @@ setInterval(() => {
 }, POLL);
 
 fetch('/api/auth/status').then(r => r.json()).then(d => {
-  if (!d.enabled) document.getElementById('logoutLink').style.display = 'none';
+  if (!d.enabled) {
+    document.getElementById('logoutLink').style.display = 'none';
+    let dismissed = false;
+    try { dismissed = localStorage.getItem('authOffDismissed') === '1'; } catch(_) {}
+    document.getElementById('authOffBanner').style.display = dismissed ? 'none' : 'flex';
+  }
 });
 
 function switchLang() {

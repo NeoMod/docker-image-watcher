@@ -255,6 +255,8 @@ func main() {
 			log.Fatalf("generate HMAC key: %v", err)
 		}
 		log.Println("auth enabled")
+	} else {
+		log.Println("WARNING: auth disabled (AUTH_USER/AUTH_PASS not set): anyone who can reach this port can update containers and prune images")
 	}
 
 	go func() {
@@ -293,13 +295,9 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	var handler http.Handler = mux
-	if authUser != "" && authPass != "" {
-		handler = authMiddleware(mux)
-	}
 	srv := &http.Server{
 		Addr:              ":" + port,
-		Handler:           handler,
+		Handler:           wrapHandler(mux),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -319,6 +317,19 @@ func main() {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	srv.Shutdown(ctx)
+}
+
+// wrapHandler adds login (when configured) and cross-origin protection.
+// CrossOriginProtection rejects state-changing requests (POST etc.) that a
+// browser marks as cross-site, so another web page cannot trigger updates or
+// prune through the user's browser, even when auth is disabled. Same-origin
+// UI requests and non-browser clients (curl, scripts) are unaffected.
+func wrapHandler(mux http.Handler) http.Handler {
+	handler := mux
+	if authUser != "" && authPass != "" {
+		handler = authMiddleware(mux)
+	}
+	return http.NewCrossOriginProtection().Handler(handler)
 }
 
 func (app *App) handleImages(w http.ResponseWriter, r *http.Request) {
