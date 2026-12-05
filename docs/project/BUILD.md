@@ -17,7 +17,7 @@ go build -o image-watch .
 Linux example:
 
 ```bash
-DOCKER_SOCK=/var/run/docker.sock AUTO_FILE=./auto-update.json PORT=8080 ./image-watch
+DOCKER_SOCK=/var/run/docker.sock PORT=8080 ./image-watch
 ```
 
 Requirements:

@@ -55,6 +55,9 @@ Auto-update only triggers when all conditions are true:
 - container has label `image-watch.auto-update=true`
 - computed status is `outdated`
 - no active cooldown (default 5 min, configurable via `AUTO_COOLDOWN`) blocks that container
+- the previous auto-update batch has finished (otherwise the batch is skipped, logged as `auto-update: previous batch still running, skipping`, and picked up by the next check)
+
+Auto-updates are only started by the scheduled check (`CHECK_INTERVAL`). Manual updates, group updates and prune refresh the status list but never start auto-updates themselves.
 
 ## Concurrency and State Safety
 
@@ -71,6 +74,29 @@ Manual updates via `POST /api/images/{id}/update`:
 - do not check cooldown before starting
 - immediately launch `updateContainer()` in goroutine
 - expose progress through `/api/images/{id}/progress`
+- refresh the status list when finished, but do **not** start auto-updates of other outdated containers; those run at the next scheduled check (up to `CHECK_INTERVAL` later)
+
+> **Behaviour change:** earlier versions ran a full check after every update, which immediately auto-updated any other outdated containers with the label, recursively. Now only the scheduled check starts auto-updates.
+
+## Failure Handling and Rollback
+
+The container is recreated as: rename old to `<name>-image-watch-old` -> stop old -> create new -> start new -> remove old.
+
+| Step that fails | Result |
+|---|---|
+| rename | nothing changed; error shown on the container |
+| stop | old container gets its original name back |
+| create | old container gets its original name back and is started again |
+| start | new container is removed; old container gets its original name back and is started again |
+| remove old (after success) | update succeeded; a **stopped** `<name>-image-watch-old` container is left behind and logged |
+
+A leftover `<name>-image-watch-old` container is safe to remove once the new container is healthy:
+
+```bash
+docker rm <name>-image-watch-old
+```
+
+If the rollback itself fails, the error shown in the UI and logs includes both the original error and the rollback error; check `docker ps -a` for the `-image-watch-old` container and rename or start it manually.
 
 ## Update Sequence
 

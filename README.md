@@ -44,6 +44,7 @@ services:
 - One-click update per container or "Update all" per image group, with live progress bars
 - Per-container auto-update via Docker label `image-watch.auto-update`
 - Background check every 10 minutes with 5-minute auto-update cooldown
+- Safe recreate: the old container is kept (renamed) until the new one starts, and is restored automatically if the update fails
 - i18n with EN/IT language toggle
 - Optional auth via AUTH_USER/AUTH_PASS with login page and HMAC-signed session cookies
 - Supports authenticated Docker pulls via `DOCKER_REGISTRY_AUTH`, using either `username:password` for Docker Hub or a JSON registry map for multiple registries
@@ -65,14 +66,15 @@ Check cycle:
 
 ```text
 main.go:checkAll()
--> docker.go:listContainers()
--> for each image group:
-   -> registry.go:getRemoteDigest()
-   -> for each container:
-      -> docker.go:localRepoDigests(imageID)  // fallback: by tag; one inspect per container
-      -> compare digests
--> refresh ImageGroup list
--> auto-update outdated containers when enabled
+-> main.go:refresh()              // one scan at a time
+   -> docker.go:listContainers()
+   -> for each image group:
+      -> registry.go:getRemoteDigest()
+      -> for each container:
+         -> docker.go:localRepoDigests(imageID)  // fallback: by tag; one inspect per container
+         -> compare digests
+   -> refresh ImageGroup list
+-> main.go:startAutoUpdates()     // background worker, one container at a time
 ```
 
 Update cycle:
@@ -80,8 +82,8 @@ Update cycle:
 ```text
 main.go:updateContainer()
 -> docker.go:pullImageStream()
--> docker.go:recreateContainer()
--> main.go:checkAll()
+-> docker.go:recreateContainer()   // rename old -> stop -> create -> start -> remove old
+-> main.go:refresh()               // rescan only; does not start other auto-updates
 ```
 
 ## API
@@ -93,6 +95,7 @@ main.go:updateContainer()
 | `POST /api/images/{id}/auto-update` | Toggle per-container auto-update |
 | `GET /api/images/{id}/progress` | Read pull/update progress |
 | `POST /api/groups/update` | Trigger async pull + recreate for all containers of an image |
+| `POST /api/prune` | Remove dangling images, then rescan |
 | `POST /api/login` | Authenticate and receive session cookie |
 | `POST /api/logout` | Invalidate session cookie |
 | `GET /api/auth/status` | Return whether auth is enabled |
@@ -119,6 +122,10 @@ Details: [`docs/project/CONFIGURATION.md`](docs/project/CONFIGURATION.md)
 ## Auto-Update
 
 If auto-update is enabled for a container, Image Watch checks every 10 minutes and automatically pulls plus recreates the container when a newer image digest is available. A 5-minute cooldown prevents repeated rapid updates.
+
+Auto-updates are started only by the scheduled check and run one container at a time in the background. Finishing a manual update refreshes the status list but does not start auto-updates of other containers; those happen at the next scheduled check.
+
+If an update fails while creating or starting the new container, the original container is renamed back and restarted. If an update succeeds but the old container cannot be removed, a stopped container named `<name>-image-watch-old` is left behind and can be removed manually.
 
 Details: [`docs/project/AUTO-UPDATE.md`](docs/project/AUTO-UPDATE.md)
 
@@ -158,7 +165,8 @@ The application exposes a `GET /health` endpoint that returns HTTP 200. Since th
 
 - Images showing `unknown` status: check Docker socket access and registry connectivity
 - Pull failures, persistent container error text, or UI rate-limit banner: check Docker Hub rate limits, configure `DOCKER_REGISTRY_AUTH` with Docker Hub shorthand or JSON multi-registry credentials, or wait for rate-limit window to reset
-- Auto-update not triggering: confirm container is `outdated` and not inside cooldown window
+- Auto-update not triggering: confirm container is `outdated` and not inside cooldown window; auto-updates also wait for the next scheduled check after a manual update
+- Stopped `<name>-image-watch-old` container: left over from an update whose final cleanup failed; remove it once the new container is healthy
 
 More: [`docs/project/TROUBLESHOOTING.md`](docs/project/TROUBLESHOOTING.md)
 

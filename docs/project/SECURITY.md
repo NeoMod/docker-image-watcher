@@ -33,19 +33,19 @@ Where compatible with deployment model:
 
 - restrict access to trusted hosts and internal networks
 - run behind nginx, Caddy, or Traefik with auth
-- use read-only root filesystem
-- provide writable data path separately for `AUTO_FILE`
+- use read-only root filesystem (Image Watch writes no files; auto-update state lives in Docker labels)
 - drop unnecessary Linux capabilities at container runtime
 
 Example approach:
 
 - `--read-only`
-- writable volume or tmpfs for `/data`
 - loopback-only bind or reverse-proxy exposure
 
 ## Registry Credentials
 
-Image Watch does not manage registry credentials directly. Pulls are executed through Docker Engine, so private registry access usually depends on daemon/host auth state already established with Docker.
+Pulls are executed through Docker Engine. Credentials can come from the daemon/host auth state, or from `DOCKER_REGISTRY_AUTH`, which Image Watch uses both for registry digest checks and for pulls.
+
+`DOCKER_REGISTRY_AUTH` is stored in the container's environment in plain text and is visible to anyone who can run `docker inspect` on the host. Use read-only access tokens rather than account passwords, and rotate them if the host or its configuration may have been exposed.
 
 ## Operational Guidance
 

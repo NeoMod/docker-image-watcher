@@ -56,7 +56,7 @@ Returned by `GET /api/images/{id}/progress`.
 }
 ```
 
-`status` can also be values such as `connecting`, `recreating`, or `error: ...`.
+`status` can also be values such as `connecting`, `recreating`, or `error: ...`. Recreate errors include the Docker daemon's message; if create or start failed, the original container has already been restored (see [AUTO-UPDATE.md](AUTO-UPDATE.md#failure-handling-and-rollback)).
 
 ## Endpoints
 
@@ -149,7 +149,13 @@ curl http://localhost:8099/api/images/3d4c5b6a7f8e/progress
 
 ### `POST /api/groups/update`
 
-Trigger async pull and recreate for all containers of an image group.
+Trigger async pull and recreate for all containers of an image group. Containers are updated one after another.
+
+Request body:
+
+```json
+{"image":"nginx:latest"}
+```
 
 Success response:
 
@@ -160,7 +166,25 @@ Success response:
 `curl` example:
 
 ```bash
-curl -X POST http://localhost:8099/api/groups/nginx:latest/update
+curl -X POST http://localhost:8099/api/groups/update \
+  -H 'Content-Type: application/json' \
+  -d '{"image":"nginx:latest"}'
+```
+
+### `POST /api/prune`
+
+Remove dangling images (`docker image prune` equivalent), then rescan. Runs asynchronously; the daemon call may take up to 10 minutes on large image stores.
+
+Success response:
+
+```json
+{"status":"pruning"}
+```
+
+`curl` example:
+
+```bash
+curl -X POST http://localhost:8099/api/prune
 ```
 
 ### `POST /api/login`
