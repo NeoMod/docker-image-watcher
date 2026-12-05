@@ -2,7 +2,7 @@
 
 ## Overview
 
-Image Watch is a Go 1.22 single-binary web service. It uses Go standard library packages for HTTP serving, JSON handling, embedded static assets, registry requests, and Docker Engine communication over Unix socket.
+Image Watch is a Go 1.26+ single-binary web service. It uses Go standard library packages for HTTP serving, JSON handling, embedded static assets, registry requests, and Docker Engine communication over Unix socket.
 
 Runtime dependencies:
 
@@ -83,7 +83,7 @@ main.go:checkAll()
 -> for each image group:
    -> registry.go:getRemoteDigest()
    -> for each container:
-      -> docker.go:getImageDigest()  // fallback: getLocalDigest()
+      -> docker.go:localRepoDigests(imageID)  // fallback: by tag; one inspect per container
       -> compare digests
 -> store []ImageGroup
 -> if auto_update && outdated && cooldown expired:
