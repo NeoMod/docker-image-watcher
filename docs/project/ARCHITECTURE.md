@@ -79,15 +79,17 @@ Runtime dependencies:
 
 ```text
 main.go:checkAll()
--> docker.go:listContainers()
--> for each image group:
-   -> registry.go:getRemoteDigest()
-   -> for each container:
-      -> docker.go:localRepoDigests(imageID)  // fallback: by tag; one inspect per container
-      -> compare digests
--> store []ImageGroup
--> if auto_update && outdated && cooldown expired:
-   -> main.go:updateContainer()
+-> main.go:refresh()              // serialized by refreshMu
+   -> docker.go:listContainers()
+   -> for each image group:
+      -> registry.go:getRemoteDigest()
+      -> for each container:
+         -> docker.go:localRepoDigests(imageID)  // fallback: by tag; one inspect per container
+         -> compare digests
+   -> store []ImageGroup
+-> main.go:startAutoUpdates()     // background worker, one batch at a time
+   -> if auto_update && outdated && cooldown expired:
+      -> main.go:updateContainer()  (sequential)
 ```
 
 ### Update cycle
@@ -103,7 +105,7 @@ main.go:updateContainer()
    -> Docker start
    -> Docker remove (old)
    (on create/start failure: remove new, rename old back, start old)
--> main.go:checkAll()
+-> main.go:refresh()              // rescan only, never triggers further updates
 ```
 
 ### Auto-update detection
@@ -139,4 +141,7 @@ main.go:checkAll()
 - `sync.Map` stores per-container progress snapshots
 - Manual update runs in goroutine from route handler
 - Periodic checks run in background ticker goroutine
+- `refreshMu` serializes scans (`refresh()`), so scheduled checks, post-update rescans, and prune never overlap or publish stale results
+- Auto-updates run in a single background worker (`autoUpdating` flag); if the previous batch is still pulling, the next batch is skipped and picked up by a later check, so long pulls never block the ticker
+- `updateContainer()` and prune call `refresh()`, not `checkAll()`, so an update never recursively starts more updates
 - Auto-update cooldown prevents rapid repeated updates for same container

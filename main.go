@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -230,6 +231,8 @@ type App struct {
 	progress        sync.Map
 	updating        sync.Map
 	selfCID         string
+	refreshMu       sync.Mutex  // serializes refresh so scans never overlap or publish stale results
+	autoUpdating    atomic.Bool // set while the auto-update worker is running
 }
 
 func main() {
@@ -358,7 +361,7 @@ func (app *App) handlePrune(w http.ResponseWriter, r *http.Request) {
 	}
 	go func() {
 		pruneUnusedImages()
-		app.checkAll()
+		app.refresh()
 	}()
 	w.Write([]byte(`{"status":"pruning"}`))
 }
@@ -509,11 +512,24 @@ func (app *App) updateGroup(image string) {
 	}
 }
 
+// checkAll is the scheduled check: refresh the status of every container,
+// then hand outdated auto-update containers to the background worker.
 func (app *App) checkAll() {
+	if results, ok := app.refresh(); ok {
+		app.startAutoUpdates(results)
+	}
+}
+
+// refresh scans all running containers, compares local and remote digests and
+// publishes the result. Calls are serialized; it never triggers updates.
+func (app *App) refresh() ([]ImageGroup, bool) {
+	app.refreshMu.Lock()
+	defer app.refreshMu.Unlock()
+
 	containers, err := listContainers()
 	if err != nil {
 		log.Printf("list containers: %v", err)
-		return
+		return nil, false
 	}
 
 	type groupEntry struct {
@@ -682,11 +698,26 @@ func (app *App) checkAll() {
 	app.images = results
 	app.rateLimited = rateLimited
 	app.mu.Unlock()
+	return results, true
+}
 
-	autoCooldown := getEnvDuration("AUTO_COOLDOWN", 5*time.Minute)
-	for _, g := range results {
-		for _, c := range g.Containers {
-			if c.AutoUpdate && c.Status == "outdated" {
+// startAutoUpdates updates outdated auto-update containers one at a time in a
+// background worker, so long pulls don't delay the next scheduled check. If
+// the previous batch is still running, this batch is skipped; the next check
+// picks up anything still outdated.
+func (app *App) startAutoUpdates(results []ImageGroup) {
+	if !app.autoUpdating.CompareAndSwap(false, true) {
+		log.Printf("auto-update: previous batch still running, skipping")
+		return
+	}
+	go func() {
+		defer app.autoUpdating.Store(false)
+		autoCooldown := getEnvDuration("AUTO_COOLDOWN", 5*time.Minute)
+		for _, g := range results {
+			for _, c := range g.Containers {
+				if !c.AutoUpdate || c.Status != "outdated" {
+					continue
+				}
 				app.mu.Lock()
 				last, ok := app.cooldowns[c.ContainerID]
 				cooldown := !ok || time.Since(last) > autoCooldown
@@ -700,7 +731,7 @@ func (app *App) checkAll() {
 				}
 			}
 		}
-	}
+	}()
 }
 
 func (app *App) updateContainer(cid string) {
@@ -734,7 +765,7 @@ func (app *App) updateContainer(cid string) {
 		app.mu.Unlock()
 		app.progress.Store(cid, PullProgress{Status: "error: " + err.Error()})
 		log.Printf("pull %s: %v", image, err)
-		app.checkAll()
+		app.refresh()
 		return
 	}
 	app.mu.Lock()
@@ -747,7 +778,7 @@ func (app *App) updateContainer(cid string) {
 		app.mu.Unlock()
 		app.progress.Store(cid, PullProgress{Status: "error: " + err.Error()})
 		log.Printf("recreate %s: %v", cid, err)
-		app.checkAll()
+		app.refresh()
 		return
 	}
 	var newDigest string
@@ -766,7 +797,7 @@ func (app *App) updateContainer(cid string) {
 	app.mu.Unlock()
 	app.progress.Delete(cid)
 	log.Printf("updated %s -> %s", containerName, image)
-	app.checkAll()
+	app.refresh()
 }
 
 func shortenDigest(d string) string {

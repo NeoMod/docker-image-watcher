@@ -43,7 +43,7 @@ Automatic updates use per-container cooldown:
 - default cooldown window: 5 minutes
 - configurable via `AUTO_COOLDOWN` env var
 - stored in `App.cooldowns`
-- checked inside `checkAll()` before triggering auto-update
+- checked by the auto-update worker (`startAutoUpdates()`, started from `checkAll()`) before triggering auto-update
 
 This avoids repeated rapid recreate cycles when a container stays reported as outdated.
 
@@ -62,6 +62,7 @@ Auto-update only triggers when all conditions are true:
 - `sync.Map` stores pull progress snapshots
 - route-triggered manual updates run in goroutines
 - cooldown tracking reduces risk of concurrent repeated auto-updates for same container
+- status scans (`refresh()`) are serialized; auto-updates run one at a time in a background worker, and only scheduled checks start them
 
 ## Manual Update Behavior
 
@@ -78,5 +79,5 @@ auto or manual trigger
 -> updateContainer()
 -> pullImageStream()
 -> recreateContainer()
--> checkAll()
+-> refresh()   // rescan; does not start further auto-updates
 ```
