@@ -45,7 +45,7 @@ func TestDockerAPIDoesNotLeakConnections(t *testing.T) {
 
 	const calls = 50
 	for i := 0; i < calls; i++ {
-		if _, err := getImageDigest("img"); err != nil {
+		if _, err := getLocalDigest("img"); err != nil {
 			t.Fatalf("call %d: %v", i, err)
 		}
 	}

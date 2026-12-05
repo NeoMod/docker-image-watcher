@@ -2,7 +2,7 @@
 
 ## Prerequisites
 
-- Go `1.22+`
+- Go `1.26+`
 - Docker for container builds
 - Docker Buildx for multi-arch builds
 
@@ -55,7 +55,7 @@ GOOS=linux GOARCH=arm64 go build -o image-watch-linux-arm64 .
 
 Current `Dockerfile` uses multi-stage build:
 
-1. `golang:1.22-alpine` build stage compiles static binary with `CGO_ENABLED=0`
+1. `golang:1.27-alpine` build stage compiles static binary with `CGO_ENABLED=0`
 2. build stage installs `ca-certificates`
 3. final stage uses `scratch`
 4. final image contains only binary and cert bundle

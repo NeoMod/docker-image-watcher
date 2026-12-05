@@ -49,6 +49,12 @@ var (
 	dockerPullHTTP = &http.Client{
 		Transport: newDockerTransport(30 * time.Second),
 	}
+	// Shares dockerHTTP's connection pool but allows longer than its 60s
+	// timeout: the daemon only answers a prune when it has finished.
+	dockerPruneHTTP = &http.Client{
+		Timeout:   10 * time.Minute,
+		Transport: dockerHTTP.Transport,
+	}
 )
 
 func newDockerTransport(responseHeaderTimeout time.Duration) *http.Transport {
@@ -113,7 +119,9 @@ func IsRateLimitError(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "429") ||
+	// "returned 429" is the registry status error from getRemoteDigest; a bare
+	// "429" would also match container names, tags, or digests.
+	return strings.Contains(msg, "returned 429") ||
 		strings.Contains(msg, "toomanyrequests") ||
 		strings.Contains(msg, "pull rate limit") ||
 		strings.Contains(msg, "too many requests")
@@ -300,78 +308,42 @@ func pullImageStream(image string, progressFn func(PullProgress)) error {
 	}
 }
 
-func getLocalDigest(image string) (string, error) {
+// localRepoDigests returns the manifest digests (the part after "@" in
+// RepoDigests) Docker recorded for an image ID or reference, using a single
+// image inspect.
+func localRepoDigests(image string) ([]string, error) {
+	if image == "" {
+		return nil, fmt.Errorf("no image")
+	}
 	resp, err := dockerAPI("GET", "/images/"+image+"/json", nil)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	var data struct {
 		RepoDigests []string `json:"RepoDigests"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		return "", err
+		return nil, err
 	}
+	var digests []string
 	for _, d := range data.RepoDigests {
-		_, after, ok := strings.Cut(d, "@")
-		if ok {
-			return after, nil
+		if _, after, ok := strings.Cut(d, "@"); ok {
+			digests = append(digests, after)
 		}
 	}
-	return "", fmt.Errorf("no valid digest found")
+	if len(digests) == 0 {
+		return nil, fmt.Errorf("no digest found")
+	}
+	return digests, nil
 }
 
-func getImageDigest(imageID string) (string, error) {
-	resp, err := dockerAPI("GET", "/images/"+imageID+"/json", nil)
+func getLocalDigest(image string) (string, error) {
+	digests, err := localRepoDigests(image)
 	if err != nil {
 		return "", err
 	}
-	defer resp.Body.Close()
-	var data struct {
-		RepoDigests []string `json:"RepoDigests"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		return "", err
-	}
-	for _, d := range data.RepoDigests {
-		_, after, ok := strings.Cut(d, "@")
-		if ok {
-			return after, nil
-		}
-	}
-	return "", fmt.Errorf("no digest found")
-}
-
-func localDigestMatches(imageID, remoteDigest string) (bool, error) {
-	if imageID == "" {
-		return false, nil
-	}
-	resp, err := dockerAPI("GET", "/images/"+imageID+"/json", nil)
-	if err != nil {
-		return false, err
-	}
-	defer resp.Body.Close()
-	var data struct {
-		RepoDigests []string `json:"RepoDigests"`
-	}
-	if err := json.NewDecoder(resp.Body).Decode(&data); err != nil {
-		return false, err
-	}
-	foundDigest := false
-	for _, d := range data.RepoDigests {
-		_, after, ok := strings.Cut(d, "@")
-		if !ok {
-			continue
-		}
-		foundDigest = true
-		if after == remoteDigest {
-			return true, nil
-		}
-	}
-	if !foundDigest {
-		return false, fmt.Errorf("no digest found")
-	}
-	return false, nil
+	return digests[0], nil
 }
 
 func resolveImageName(imageID string) string {
@@ -514,7 +486,12 @@ func dockerCall(method, path string, body io.Reader) ([]byte, error) {
 }
 
 func pruneUnusedImages() {
-	resp, err := dockerAPI("POST", "/images/prune?filters="+url.QueryEscape(`{"dangling":{"true":true}}`), nil)
+	req, err := http.NewRequest("POST", "http://localhost/images/prune?filters="+url.QueryEscape(`{"dangling":{"true":true}}`), nil)
+	if err != nil {
+		log.Printf("prune images: %v", err)
+		return
+	}
+	resp, err := dockerPruneHTTP.Do(req)
 	if resp != nil {
 		resp.Body.Close()
 	}

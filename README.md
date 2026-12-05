@@ -69,7 +69,7 @@ main.go:checkAll()
 -> for each image group:
    -> registry.go:getRemoteDigest()
    -> for each container:
-      -> docker.go:getImageDigest()  // fallback: getLocalDigest()
+      -> docker.go:localRepoDigests(imageID)  // fallback: by tag; one inspect per container
       -> compare digests
 -> refresh ImageGroup list
 -> auto-update outdated containers when enabled
@@ -125,7 +125,7 @@ Details: [`docs/project/AUTO-UPDATE.md`](docs/project/AUTO-UPDATE.md)
 ## Build
 
 ```bash
-# Local Go build (requires Go 1.22+)
+# Local Go build (requires Go 1.26+)
 go build -o image-watch .
 
 # Multi-arch Docker build

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -146,6 +147,13 @@ func handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	if !userOk || !passOk {
 		loginMu.Lock()
+		// Entries idle for over a minute are reset on next use anyway; drop them
+		// so failed attempts from many addresses can't grow the map forever.
+		for addr, e := range failCount {
+			if now.Sub(e.last) > time.Minute && !now.Before(e.blockedUntil) {
+				delete(failCount, addr)
+			}
+		}
 		if fe == nil || now.Sub(fe.last) > time.Minute {
 			failCount[ip] = &failEntry{count: 1, last: now}
 		} else {
@@ -318,10 +326,17 @@ func (app *App) handleImages(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", 405)
 		return
 	}
+	// Encode under the lock, write after it: a slow client must not block
+	// status updates, which need the write lock.
 	app.mu.RLock()
-	defer app.mu.RUnlock()
+	body, err := json.Marshal(app.images)
+	app.mu.RUnlock()
+	if err != nil {
+		http.Error(w, "encode images", http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(app.images)
+	w.Write(append(body, '\n'))
 }
 
 func (app *App) handleRateLimit(w http.ResponseWriter, r *http.Request) {
@@ -586,22 +601,20 @@ func (app *App) checkAll() {
 					ContainerID:   e.cid,
 					ContainerName: e.name,
 				}
-				localDigest, localErr := getImageDigest(e.imgID)
+				// One image inspect per container: by image ID, falling back to the tag.
+				localDigests, localErr := localRepoDigests(e.imgID)
 				if localErr != nil {
-					localDigest, localErr = getLocalDigest(e.imageTag)
+					localDigests, localErr = localRepoDigests(e.imageTag)
 				}
-				matchesRemote := false
-				matchErr := error(nil)
-				if remoteErr == nil {
-					matchesRemote, matchErr = localDigestMatches(e.imgID, remoteDigest)
-					if matchErr != nil {
-						matchesRemote, matchErr = localDigestMatches(e.imageTag, remoteDigest)
-					}
+				localDigest := ""
+				if localErr == nil {
+					localDigest = localDigests[0]
 				}
+				matchesRemote := remoteErr == nil && slices.Contains(localDigests, remoteDigest)
 				if localErr != nil {
 					item.LocalDigest = "unknown"
 					item.Status = "unknown"
-				} else if remoteErr != nil || matchErr != nil {
+				} else if remoteErr != nil {
 					item.LocalDigest = shortenDigest(localDigest)
 					item.Status = "unknown"
 				} else if !matchesRemote {
