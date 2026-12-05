@@ -35,31 +35,35 @@ type dockerInspect struct {
 	NetworkSettings json.RawMessage `json:"NetworkSettings"`
 }
 
-func dockerClient() *http.Client {
-	return &http.Client{
-		Timeout: 60 * time.Second,
-		Transport: &http.Transport{
-			DialContext: func(_ context.Context, _, _ string) (net.Conn, error) {
-				return net.Dial("unix", dockerSocket)
-			},
-		},
+// The Docker clients must be created once and shared. Every http.Transport
+// owns a keep-alive pool; a Transport built per request is never closed, so
+// each one kept its idle unix-socket connection open forever, leaking one fd
+// here and one in dockerd per API call until dockerd ran out of descriptors.
+var (
+	dockerHTTP = &http.Client{
+		Timeout:   60 * time.Second,
+		Transport: newDockerTransport(0),
 	}
-}
+	// No overall timeout: pulls stream for as long as the download takes.
+	dockerPullHTTP = &http.Client{
+		Transport: newDockerTransport(30 * time.Second),
+	}
+)
 
-func pullStreamDockerClient() *http.Client {
-	return &http.Client{
-		Transport: &http.Transport{
-			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				dialer := &net.Dialer{Timeout: 30 * time.Second}
-				return dialer.DialContext(ctx, "unix", dockerSocket)
-			},
-			ResponseHeaderTimeout: 30 * time.Second,
+func newDockerTransport(responseHeaderTimeout time.Duration) *http.Transport {
+	return &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			dialer := &net.Dialer{Timeout: 30 * time.Second}
+			return dialer.DialContext(ctx, "unix", dockerSocket)
 		},
+		MaxIdleConnsPerHost:   5,
+		IdleConnTimeout:       90 * time.Second,
+		ResponseHeaderTimeout: responseHeaderTimeout,
 	}
 }
 
 func dockerAPI(method, path string, body io.Reader) (*http.Response, error) {
-	client := dockerClient()
+	client := dockerHTTP
 	url := "http://localhost" + path
 	req, err := http.NewRequest(method, url, body)
 	if err != nil {
@@ -186,7 +190,7 @@ func validateRegistryAuth() {
 func pullImageStream(image string, progressFn func(PullProgress)) error {
 	v := url.Values{}
 	v.Set("fromImage", image)
-	client := pullStreamDockerClient()
+	client := dockerPullHTTP
 	req, err := http.NewRequest("POST", "http://localhost/images/create?"+v.Encode(), nil)
 	if err != nil {
 		return fmt.Errorf("pull request: %w", err)
